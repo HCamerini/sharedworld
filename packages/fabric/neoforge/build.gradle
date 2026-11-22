@@ -9,11 +9,12 @@ base {
     archivesName = project.archives_base_name
 }
 
-// Bucket selection mirrors the classic project; only classic buckets carrying
-// a "neoforge" block are portable (no NeoForge exists for 1.20.1, and the
-// modern 26.x generation waits for a later release).
+// Bucket selection mirrors the classic/modern projects; only buckets carrying a
+// "neoforge" block are portable (no NeoForge exists for 1.20.1). Classic buckets
+// compile the shared tree as-is; modern (26.x) buckets get the same systematic
+// GUI renames as the Fabric modern project (../modern-renames.gradle).
 def bucketConfig = new groovy.json.JsonSlurper().parse(file("../buckets.json"))
-def mcBuckets = bucketConfig.buckets.findAll { it.project == "classic" && it.neoforge != null }.collectEntries {
+def mcBuckets = bucketConfig.buckets.findAll { it.neoforge != null }.collectEntries {
     [(it.name): it]
 }
 def mcBucketName = providers.gradleProperty("sharedworldMcBucket").getOrElse(bucketConfig.defaults.classic)
@@ -21,7 +22,16 @@ def mcBucket = mcBuckets[mcBucketName]
 if (mcBucket == null) {
     throw new GradleException("Unknown NeoForge sharedworldMcBucket '${mcBucketName}'. Known buckets: ${mcBuckets.keySet()}")
 }
+def isModernBucket = mcBucket.project == "modern"
 def bucketJavaRelease = (mcBucket.javaRelease ?: 21) as int
+apply from: "../modern-renames.gradle"
+def sourceRenames = isModernBucket ? project.ext.sharedworldModernRenames : []
+def sourceRenamesFingerprint = sourceRenames.collect { it.join(" -> ") }.join("\n")
+def renameSharedLine = { String line ->
+    String result = line
+    sourceRenames.each { rule -> result = result.replaceAll(rule[0], rule[1]) }
+    result
+}
 def bucketMixinCompatibilityLevel = bucketJavaRelease >= 21 ? "JAVA_21" : "JAVA_17"
 // The e2e driver compiles against default-bucket-only Minecraft APIs, so it
 // rides along (and gets compiled) only there; mirroring the classic project.
@@ -44,9 +54,13 @@ def minecraftMavenRange = mavenRange(mcBucket.minecraftRange as String)
 // backdrop hook uses Fabric ScreenEvents) the versioned backdrop compat
 // (replaced under src/versioned-overrides/1.21.1).
 def prepareSharedSources = tasks.register("prepareSharedSources", Sync) {
+    inputs.property "sourceRenames", sourceRenamesFingerprint
     from("../src/main/java") {
         exclude "link/sharedworld/fabric/**"
         exclude "link/sharedworld/platform/FabricPlatform.java"
+        // Only the shared tree is renamed; the versioned dirs already speak
+        // their bucket's API.
+        filter renameSharedLine
     }
     from("../src/versioned/${mcBucketName}/java") {
         if (mcBucketName == "1.21.1") {
@@ -62,11 +76,17 @@ def prepareSharedSources = tasks.register("prepareSharedSources", Sync) {
 // Dev-mod trees (e2e only, never shipped): the shared dev sources minus
 // their Fabric entrypoints, plus the NeoForge shims. Only the default bucket
 // carries the e2e driver, mirroring the classic project.
+def devHelperBucketDir = file("../src/devhelperVersioned/${mcBucketName}/java")
 def prepareSharedDevHelperSources = tasks.register("prepareSharedDevHelperSources", Sync) {
+    inputs.property "sourceRenames", sourceRenamesFingerprint
     from("../src/devhelper/java") {
         exclude "link/sharedworld/devhelper/DevHelperClient.java"
+        // A bucket file at the same path replaces the shared one (same rule as
+        // the modern project).
+        exclude { element -> !element.directory && new File(devHelperBucketDir, element.relativePath.pathString).isFile() }
+        filter renameSharedLine
     }
-    from "../src/devhelperVersioned/${mcBucketName}/java"
+    from devHelperBucketDir
     into layout.buildDirectory.dir("generated/sharedDevHelper")
 }
 

@@ -1,0 +1,23 @@
+// The 26.1 generation renamed the GUI render layer wholesale ("render" became a
+// state-extraction pass) but kept every shape SharedWorld uses. Rather than fork the GUI
+// sources, the shared tree is copied at build time with these systematic renames applied.
+// Each rule is a plain rename of the same logical API; anything structural belongs in
+// src/versioned/<bucket>/ instead.
+// Shared by modern/build.gradle (Fabric 26.x) and neoforge/build.gradle (NeoForge 26.x).
+ext.sharedworldModernRenames = [
+        [/\bGuiGraphics\b/, "GuiGraphicsExtractor"],
+        [/\brenderContent\(/, "extractContent("],
+        [/void render\(GuiGraphicsExtractor/, "void extractRenderState(GuiGraphicsExtractor"],
+        [/\.render\(/, ".extractRenderState("],
+        [/renderBackground\(/, "extractBackground("],
+        [/\bDimensionDataStorage\b(?!Accessor)/, "SavedDataStorage"],
+        [/tabNavigationBar\.setWidth\(/, "tabNavigationBar.updateWidth("],
+        [/\.drawString\(/, ".text("],
+        [/\.drawCenteredString\(/, ".centeredText("],
+        [/\.hLine\(/, ".horizontalLine("],
+        [/\.vLine\(/, ".verticalLine("],
+        [/renderMenuBackgroundTexture\(/, "extractMenuBackgroundTexture("],
+        [/renderMenuBackground\(/, "extractMenuBackground("],
+        [/renderPanorama\(/, "extractPanorama("],
+        [/renderBlurredBackground\(/, "extractBlurredBackground("],
+]
