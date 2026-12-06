@@ -183,6 +183,7 @@ public final class SharedWorldClient {
         sessionCoordinator.tick(client);
         hostRosterReporter.tick(client);
         SharedWorldClientLifecycleRouter.ensureLifecycleScreenVisible(client, releaseCoordinator);
+        SharedWorldQuitGuard.tick(client);
     }
 
     /** Loader event: the PLAY connection came up. */

@@ -310,16 +310,27 @@ public final class EditSharedWorldScreen extends VersionedScreen {
                     0xFFFFD37A
             );
         }
+        // Text under the left column starts below its last button (the
+        // datapack rows sit under max-backups).
+        int textTop = top + this.settingsForm.leftColumnBottomOffset() + 6;
+        Component datapackStatus = this.settingsForm.datapackStatus();
+        if (datapackStatus != null) {
+            textTop = WrappedText.draw(guiGraphics, this.font, datapackStatus,
+                    leftColumn,
+                    textTop,
+                    columnWidth,
+                    this.settingsForm.datapackStatusIsError() ? 0xFFFF7A7A : 0xFF9BE39B
+            ) + 4;
+        }
         int doomed = this.settingsForm.backupsDeletedBySave(this.snapshots.size());
         if (doomed > 0) {
-            // Under the max-backups button (third row of the left column): the
-            // one thing worth a warning here; lowering the cap below what is
-            // stored deletes backups the moment the settings are saved.
+            // The one thing worth a warning here: lowering the cap below what
+            // is stored deletes backups the moment the settings are saved.
             WrappedText.draw(guiGraphics, this.font, doomed == 1
                             ? Component.translatable("screen.sharedworld.settings_max_backups_lower_warning_one")
                             : Component.translatable("screen.sharedworld.settings_max_backups_lower_warning", doomed),
                     leftColumn,
-                    top + 34 + 72 + 6,
+                    textTop,
                     columnWidth,
                     0xFFFFD37A
             );

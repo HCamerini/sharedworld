@@ -2,7 +2,9 @@ package link.sharedworld.host;
 
 import link.sharedworld.api.SharedWorldModels.WorldSummaryDto;
 import link.sharedworld.integration.XaeroMapCompat;
+import link.sharedworld.SharedWorldClient;
 import link.sharedworld.sync.ManagedWorldStore;
+import link.sharedworld.sync.PendingDatapacks;
 import link.sharedworld.sync.WorldSyncProgress;
 
 import java.nio.file.Files;
@@ -98,8 +100,24 @@ final class HostWorldBootstrap {
         this.worldStore.markLocalChanges(world.id(), resolvedHostPlayerUuid, Instant.now().toString());
         // Xaero's world id before the map opens, so host and guests share one map instance.
         XaeroMapCompat.ensureWorldIdFile(worldDirectory);
+        // Datapacks the owner added from the Settings tab: in the world's
+        // datapacks folder before the server starts, vanilla enables them on
+        // load and the normal sync carries them to the cloud.
+        installPendingDatapacks(world.id(), worldDirectory);
         onOpeningWorld.run();
         this.worldOpenController.openExistingWorld(this.worldStore, world, worldDirectory,
                 () -> isActiveStartupAttempt.test(startupAttemptId));
+    }
+
+    private void installPendingDatapacks(String worldId, Path worldDirectory) {
+        try {
+            java.util.List<String> installed = new PendingDatapacks(this.worldStore).installInto(worldId, worldDirectory);
+            if (!installed.isEmpty()) {
+                SharedWorldClient.LOGGER.info("SharedWorld installed {} pending datapack(s) into {}: {}", installed.size(), worldId, installed);
+            }
+        } catch (java.io.IOException exception) {
+            // Never blocks hosting: whatever did not move stays pending for the next start.
+            SharedWorldClient.LOGGER.warn("SharedWorld could not install pending datapacks into {}", worldId, exception);
+        }
     }
 }

@@ -37,12 +37,21 @@ public final class FileDialogCompat {
 
     /** Asks for one PNG file; {@code onPicked} gets its path, or null when cancelled. */
     public static void openPngFile(String title, Consumer<String> onPicked) {
+        openFile("PNG image", "png", onPicked);
+    }
+
+    /** Asks for one .zip file (a datapack); {@code onPicked} gets its path, or null when cancelled. */
+    public static void openZipFile(String title, Consumer<String> onPicked) {
+        openFile("Datapack (.zip)", "zip", onPicked);
+    }
+
+    private static void openFile(String filterName, String extension, Consumer<String> onPicked) {
         if (!OPEN.compareAndSet(false, true)) {
             return;
         }
         freePrevious();
-        previousFilterName = MemoryUtil.memUTF8("PNG image");
-        previousFilterPattern = MemoryUtil.memUTF8("png");
+        previousFilterName = MemoryUtil.memUTF8(filterName);
+        previousFilterPattern = MemoryUtil.memUTF8(extension);
         previousFilters = SDL_DialogFileFilter.malloc(1);
         previousFilters.get(0).name(previousFilterName).pattern(previousFilterPattern);
         previousCallback = callback(onPicked);

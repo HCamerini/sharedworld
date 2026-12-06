@@ -92,6 +92,11 @@ public final class SharedWorldSavingScreen extends link.sharedworld.versioned.Ve
                 visual.activityEnd(),
                 partialTick
         );
+        if (link.sharedworld.SharedWorldQuitGuard.isQuitPending()) {
+            guiGraphics.drawCenteredString(this.font,
+                    Component.translatable("screen.sharedworld.saving_quit_pending"),
+                    this.width / 2, this.height - 32, 0xFFAAAAAA);
+        }
     }
 
     private SharedWorldProgressState progressState() {

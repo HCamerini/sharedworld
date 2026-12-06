@@ -4,8 +4,10 @@ import link.sharedworld.SharedWorldClient;
 import link.sharedworld.api.SharedWorldModels.WorldSettingsDto;
 import link.sharedworld.host.SharedWorldGameRule;
 import link.sharedworld.sync.ManagedWorldStore;
+import link.sharedworld.sync.PendingDatapacks;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.network.chat.Component;
 
@@ -50,11 +52,26 @@ final class EditWorldSettingsForm {
     private Button maxBackupsButton;
     private final EnumMap<SharedWorldGameRule, Button> ruleButtons = new EnumMap<>(SharedWorldGameRule.class);
 
+    /**
+     * Datapacks are not a backend setting: a picked .zip is parked locally and
+     * installed into the world the next time this player hosts it (see
+     * PendingDatapacks), so these buttons act immediately instead of waiting
+     * for the Save button.
+     */
+    private final PendingDatapacks pendingDatapacks;
+    private Button addDatapackButton;
+    private Button clearDatapacksButton;
+    private Component datapackStatus;
+    private boolean datapackStatusIsError;
+    /** Cached: the screen refreshes its buttons every frame. -1 = re-read. */
+    private int pendingDatapackCount = -1;
+
     EditWorldSettingsForm(ManagedWorldStore worldStore, String worldId, BooleanSupplier editableByPlayer, Runnable onChanged) {
         this.worldStore = worldStore;
         this.worldId = worldId;
         this.editableByPlayer = editableByPlayer;
         this.onChanged = onChanged;
+        this.pendingDatapacks = new PendingDatapacks(worldStore);
         this.rules.put(SharedWorldGameRule.KEEP_INVENTORY, false);
         this.rules.put(SharedWorldGameRule.MOB_GRIEFING, true);
         this.rules.put(SharedWorldGameRule.DAYLIGHT_CYCLE, true);
@@ -67,6 +84,13 @@ final class EditWorldSettingsForm {
         this.difficultyButton = Button.builder(Component.empty(), ignored -> this.cycleDifficulty()).width(170).build();
         this.gameModeButton = Button.builder(Component.empty(), ignored -> this.cycleGameMode()).width(170).build();
         this.maxBackupsButton = Button.builder(Component.empty(), ignored -> this.cycleMaxBackups()).width(170).build();
+        this.addDatapackButton = Button.builder(Component.empty(), ignored -> this.pickDatapack())
+                .tooltip(Tooltip.create(Component.translatable("screen.sharedworld.settings_datapacks_tooltip")))
+                .width(170)
+                .build();
+        this.clearDatapacksButton = Button.builder(Component.translatable("screen.sharedworld.settings_datapacks_clear"), ignored -> this.clearDatapacks())
+                .width(170)
+                .build();
         this.ruleButtons.clear();
         for (SharedWorldGameRule rule : SharedWorldGameRule.values()) {
             this.ruleButtons.put(rule, Button.builder(Component.empty(), ignored -> this.toggleRule(rule)).width(170).build());
@@ -77,6 +101,8 @@ final class EditWorldSettingsForm {
         consumer.accept(this.difficultyButton);
         consumer.accept(this.gameModeButton);
         consumer.accept(this.maxBackupsButton);
+        consumer.accept(this.addDatapackButton);
+        consumer.accept(this.clearDatapacksButton);
         for (Button button : this.ruleButtons.values()) {
             consumer.accept(button);
         }
@@ -94,6 +120,10 @@ final class EditWorldSettingsForm {
         this.gameModeButton.setPosition(leftColumn, top + 24);
         this.maxBackupsButton.setWidth(columnWidth);
         this.maxBackupsButton.setPosition(leftColumn, top + 48);
+        this.addDatapackButton.setWidth(columnWidth);
+        this.addDatapackButton.setPosition(leftColumn, top + 72);
+        this.clearDatapacksButton.setWidth(columnWidth);
+        this.clearDatapacksButton.setPosition(leftColumn, top + 96);
 
         int y = top;
         for (Button button : this.ruleButtons.values()) {
@@ -218,6 +248,67 @@ final class EditWorldSettingsForm {
         this.loadedSettings = dto;
     }
 
+    private int pendingDatapackCount() {
+        if (this.pendingDatapackCount < 0) {
+            this.pendingDatapackCount = this.pendingDatapacks.list(this.worldId).size();
+        }
+        return this.pendingDatapackCount;
+    }
+
+    /** Offset below the left column's top where text under its buttons may start. */
+    int leftColumnBottomOffset() {
+        return 34 + (this.pendingDatapackCount() > 0 ? 120 : 96);
+    }
+
+    /** The result of the last datapack action, or null. */
+    Component datapackStatus() {
+        return this.datapackStatus;
+    }
+
+    boolean datapackStatusIsError() {
+        return this.datapackStatusIsError;
+    }
+
+    private void pickDatapack() {
+        if (!this.editableByPlayer.getAsBoolean()) {
+            return;
+        }
+        link.sharedworld.versioned.FileDialogCompat.openZipFile(
+                Component.translatable("screen.sharedworld.settings_datapacks_picker_title").getString(),
+                selected -> {
+                    if (selected == null) {
+                        return;
+                    }
+                    try {
+                        String added = this.pendingDatapacks.add(this.worldId, Path.of(selected));
+                        this.datapackStatus = Component.translatable("screen.sharedworld.settings_datapacks_added", added);
+                        this.datapackStatusIsError = false;
+                    } catch (PendingDatapacks.InvalidDatapackException exception) {
+                        SharedWorldClient.LOGGER.info("SharedWorld rejected datapack {}: {}", selected, exception.getMessage());
+                        this.datapackStatus = Component.translatable("screen.sharedworld.settings_datapacks_invalid");
+                        this.datapackStatusIsError = true;
+                    } catch (Exception exception) {
+                        SharedWorldClient.LOGGER.warn("SharedWorld could not add datapack {}", selected, exception);
+                        this.datapackStatus = Component.translatable("screen.sharedworld.settings_datapacks_failed",
+                                String.valueOf(exception.getMessage()));
+                        this.datapackStatusIsError = true;
+                    }
+                    this.pendingDatapackCount = -1;
+                    this.onChanged.run();
+                });
+    }
+
+    private void clearDatapacks() {
+        if (!this.editableByPlayer.getAsBoolean()) {
+            return;
+        }
+        this.pendingDatapacks.clear(this.worldId);
+        this.datapackStatus = Component.translatable("screen.sharedworld.settings_datapacks_cleared");
+        this.datapackStatusIsError = false;
+        this.pendingDatapackCount = -1;
+        this.onChanged.run();
+    }
+
     private void cycleDifficulty() {
         if (!this.editableByPlayer.getAsBoolean()) {
             return;
@@ -263,6 +354,13 @@ final class EditWorldSettingsForm {
                                 ? Component.translatable("screen.sharedworld.settings_max_backups_none")
                                 : Component.literal(String.valueOf(this.maxBackups))));
         this.maxBackupsButton.active = editable;
+        int pendingDatapacks = this.pendingDatapackCount();
+        this.addDatapackButton.setMessage(pendingDatapacks > 0
+                ? Component.translatable("screen.sharedworld.settings_datapacks_add_pending", pendingDatapacks)
+                : Component.translatable("screen.sharedworld.settings_datapacks_add"));
+        this.addDatapackButton.active = editable;
+        this.clearDatapacksButton.visible = pendingDatapacks > 0;
+        this.clearDatapacksButton.active = editable;
         for (var entry : this.ruleButtons.entrySet()) {
             boolean value = Boolean.TRUE.equals(this.rules.get(entry.getKey()));
             entry.getValue().setMessage(Component.translatable(
