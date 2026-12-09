@@ -41,7 +41,19 @@ public final class SharedWorldDisconnectHook {
                 SharedWorldClient.playSessionTracker().markUserInitiatedDisconnect();
                 SharedWorldClient.releaseCoordinator().beginGracefulDisconnect(minecraft);
             }
-            case NO_SHAREDWORLD_ACTION -> LOGGER.debug("Observed disconnect without an active SharedWorld host session; no graceful release needed.");
+            case NO_SHAREDWORLD_ACTION -> {
+                if (minecraft.isLocalServer()) {
+                    // A local leave that is not a graceful release: if this was a
+                    // SharedWorld working copy, the leave safety net uploads it.
+                    LOGGER.info(
+                            "Observed local disconnect without an active SharedWorld host session (host phase={}, managed world open={})",
+                            SharedWorldClient.hostingManager().phase(),
+                            SharedWorldClient.hostingManager().isManagedWorldServerOpen(minecraft)
+                    );
+                } else {
+                    LOGGER.debug("Observed disconnect without an active SharedWorld host session; no graceful release needed.");
+                }
+            }
         }
     }
 }

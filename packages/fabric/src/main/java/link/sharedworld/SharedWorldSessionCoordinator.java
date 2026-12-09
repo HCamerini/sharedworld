@@ -48,6 +48,9 @@ public final class SharedWorldSessionCoordinator {
                 new SessionBackend() {
                     @Override
                     public EnterSessionResponseDto enterSession(String worldId, String waiterSessionId, boolean acknowledgeUncleanShutdown) throws Exception {
+                        // A background upload of the last session holds this world's
+                        // lease; entering now would race it on the same working copy.
+                        SharedWorldClient.hostingManager().awaitLeaveUploadIdle();
                         return apiClient.enterSession(worldId, waiterSessionId, acknowledgeUncleanShutdown);
                     }
 

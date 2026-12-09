@@ -177,6 +177,7 @@ public final class SharedWorldClient {
         reconcileTrackedGuestSession(client);
         hostingManager.tick(client);
         releaseCoordinator.tick(client);
+        hostingManager.tickLeaveSafetyNet(client, releaseCoordinator.isActive());
         presenceManager.tick(client);
         guestRuntimeWatcher.tick(client);
         guestCacheWarmer.tick(client);
@@ -464,6 +465,11 @@ public final class SharedWorldClient {
      * cross-component effect flows through this listener.
      */
     private static final class ClientHostingEvents implements HostingEvents {
+        @Override
+        public void onLeaveUploadFailed(String worldId, String worldName, String reason) {
+            releaseCoordinator.showLeaveUploadFailure(worldId, worldName, reason);
+        }
+
         @Override
         public void onHostStartupBegan(String worldId) {
             guestCacheWarmer.pauseWorld(worldId);

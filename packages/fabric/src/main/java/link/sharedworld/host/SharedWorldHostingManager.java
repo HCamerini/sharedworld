@@ -85,6 +85,10 @@ public final class SharedWorldHostingManager {
     private final java.util.concurrent.atomic.AtomicBoolean worldOpenInFlight = new java.util.concurrent.atomic.AtomicBoolean();
     private final WorldOpenController worldOpenController;
     private final HostWorldBootstrap worldBootstrap;
+    private final LeaveUploadSafetyNet leaveUploadSafetyNet;
+    /** Managed world whose integrated server was open last tick; drives the leave safety net. */
+    private volatile String leaveWatchWorldId;
+    private volatile String leaveWatchWorldName;
     private final Executor backgroundExecutor;
     private final Executor mainThreadExecutor;
     private final ClientWorldGate clientWorldGate;
@@ -205,6 +209,7 @@ public final class SharedWorldHostingManager {
                 ? clientWorldGate
                 : new MinecraftClientWorldGate(this.worldOpenInFlight);
         this.worldBootstrap = new HostWorldBootstrap(this.syncAccess, this.worldStore, this.worldOpenController);
+        this.leaveUploadSafetyNet = new LeaveUploadSafetyNet(this.apiClient, this.worldStore, this.syncAccess, this.backgroundExecutor);
         this.gameRulesSync = new HostGameRulesSync(this.apiClient, this.events, this.backgroundExecutor, this.mainThreadExecutor);
     }
 
@@ -631,6 +636,69 @@ public final class SharedWorldHostingManager {
                 this.hostToken,
                 this.publishedJoinTarget
         );
+    }
+
+    /**
+     * Whether the open integrated server is this manager's managed working copy,
+     * whatever phase the host attempt is in (also ERROR: the player may still be
+     * in the world after a failed confirmation).
+     */
+    public boolean isManagedWorldServerOpen(Minecraft minecraft) {
+        WorldSummaryDto current = this.world;
+        IntegratedServer server = minecraft.getSingleplayerServer();
+        return current != null
+                && server != null
+                && SharedWorldServerIdentity.isServerForWorkingCopy(server, this.worldStore.workingCopy(current.id()));
+    }
+
+    /** True while a leave-time background upload is running (the game must not close yet). */
+    public boolean isLeaveUploadRunning() {
+        return this.leaveUploadSafetyNet.isRunning();
+    }
+
+    /** Off-thread: waits for a running leave-time upload so a new host attempt never races it. */
+    public void awaitLeaveUploadIdle() {
+        this.leaveUploadSafetyNet.awaitIdle();
+    }
+
+    /**
+     * End of every client tick, after the release coordinator ticked. Remembers
+     * which managed world is open; once its server is gone, uploads the working
+     * copy in the background if no release took care of it.
+     */
+    public void tickLeaveSafetyNet(Minecraft minecraft, boolean releaseActive) {
+        IntegratedServer server = minecraft.getSingleplayerServer();
+        if (server != null) {
+            WorldSummaryDto current = this.world;
+            if (current != null && SharedWorldServerIdentity.isServerForWorkingCopy(server, this.worldStore.workingCopy(current.id()))) {
+                this.leaveWatchWorldId = current.id();
+                this.leaveWatchWorldName = current.name();
+            }
+            return;
+        }
+        String worldId = this.leaveWatchWorldId;
+        if (worldId == null || minecraft.level != null) {
+            return;
+        }
+        String worldName = this.leaveWatchWorldName;
+        this.leaveWatchWorldId = null;
+        this.leaveWatchWorldName = null;
+        if (releaseActive || activeHostSession() != null) {
+            // The coordinated release (or the orphaned-host release) owns this leave.
+            return;
+        }
+        if (this.worldStore.localChanges(worldId) == null) {
+            return;
+        }
+        LOGGER.warn(
+                "SharedWorld host left {} without a coordinated release (host phase={}, error={}); uploading the world in the background",
+                worldId,
+                this.phase,
+                this.errorMessage
+        );
+        this.leaveUploadSafetyNet.start(worldId, worldName, reason -> dispatchToMainThread(
+                () -> this.events.onLeaveUploadFailed(worldId, worldName, reason)
+        ));
     }
 
     public boolean isBackgroundSaveInFlight() {
@@ -1146,6 +1214,7 @@ public final class SharedWorldHostingManager {
     }
 
     private void handleHostAuthorityLost(String message) {
+        LOGGER.warn("SharedWorld host authority lost in phase {}: {}", this.phase, message);
         ActiveHostSession session = activeHostSession();
         SharedWorldReleaseCoordinator.HostAuthorityLossStage stage = HostLifecyclePolicy.authorityLossStage(this.phase);
         this.errorMessage = message;
@@ -1369,6 +1438,7 @@ public final class SharedWorldHostingManager {
         }
         HostAttemptContext context = currentAttemptContext();
         this.errorMessage = throwable == null ? message : message + " " + throwable.getMessage();
+        LOGGER.warn("SharedWorld host attempt failed in phase {}: {}", this.phase, this.errorMessage, throwable);
         invalidateAsyncOperations();
         setPhase(Phase.ERROR);
         if (context != null) {
@@ -1449,6 +1519,9 @@ public final class SharedWorldHostingManager {
     }
 
     private void setPhase(Phase phase) {
+        if (this.phase != phase) {
+            LOGGER.info("SharedWorld host phase {} -> {}", this.phase, phase);
+        }
         this.phase = phase;
         this.phaseStartedAt = System.currentTimeMillis();
         this.progressState = switch (phase) {

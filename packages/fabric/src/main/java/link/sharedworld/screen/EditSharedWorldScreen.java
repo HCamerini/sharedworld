@@ -103,7 +103,7 @@ public final class EditSharedWorldScreen extends VersionedScreen {
                 SharedWorldClient.ioExecutor(),
                 runnable -> ScreenGuards.runIfCurrent(this, runnable)
         );
-        this.settingsForm = new EditWorldSettingsForm(this.worldStore, world.id(), this::isOwner, this::updateButtons);
+        this.settingsForm = new EditWorldSettingsForm(this.worldStore, world.id(), world.name(), this::isOwner, this::updateButtons);
     }
 
     @Override

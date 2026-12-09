@@ -65,8 +65,11 @@ public final class SharedWorldQuitGuard {
         if (releases == null || SharedWorldClient.hostingManager() == null) {
             return false;
         }
-        boolean releaseRunning = releases.isActive();
-        boolean hostingLive = SharedWorldClient.hostingManager().activeHostSession() != null
+        boolean releaseRunning = releases.isActive() || SharedWorldClient.hostingManager().isLeaveUploadRunning();
+        // Also a managed world whose host attempt already dropped out of its
+        // live state: leaving it still has to upload (the leave safety net).
+        boolean hostingLive = (SharedWorldClient.hostingManager().activeHostSession() != null
+                || SharedWorldClient.hostingManager().isManagedWorldServerOpen(minecraft))
                 && minecraft.isLocalServer()
                 && minecraft.level != null;
         if (!releaseRunning && !hostingLive) {
@@ -93,7 +96,8 @@ public final class SharedWorldQuitGuard {
             return;
         }
         SharedWorldReleaseCoordinator releases = SharedWorldClient.releaseCoordinator();
-        boolean stillSaving = releases != null && releases.isActive();
+        boolean stillSaving = (releases != null && releases.isActive())
+                || (SharedWorldClient.hostingManager() != null && SharedWorldClient.hostingManager().isLeaveUploadRunning());
         if (stillSaving || minecraft.level != null || minecraft.hasSingleplayerServer()) {
             // Includes a release parked on its error screen: the player must
             // see that the world was not saved, and can retry from there.

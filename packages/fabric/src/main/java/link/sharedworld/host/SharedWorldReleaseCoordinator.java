@@ -791,6 +791,22 @@ public final class SharedWorldReleaseCoordinator {
         driveForcedExit(this.terminalState);
     }
 
+    /**
+     * Tells the player that the background upload after an unreleased leave
+     * failed. Only when nothing else owns the lifecycle UI.
+     */
+    public void showLeaveUploadFailure(String worldId, String worldName, String reason) {
+        if (this.state != null || this.terminalState != null) {
+            return;
+        }
+        beginTerminalNotice(
+                worldId,
+                worldName,
+                SharedWorldTerminalReasonKind.RECOVERABLE_REMOTE_FAILURE,
+                link.sharedworld.SharedWorldText.string("screen.sharedworld.leave_upload_failed", reason == null ? "" : reason)
+        );
+    }
+
     private void beginTerminalNotice(
             String worldId,
             String worldName,

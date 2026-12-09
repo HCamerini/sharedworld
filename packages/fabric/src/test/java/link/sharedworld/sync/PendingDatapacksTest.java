@@ -81,6 +81,60 @@ final class PendingDatapacksTest {
         assertEquals(List.of(), pending.list("world-1"));
     }
 
+    @Test
+    void selectionSplitsInstancePacksAndWorldPacksIntoInactiveAndActive() throws Exception {
+        ManagedWorldStore store = new ManagedWorldStore(this.tempDir.resolve("worlds"));
+        PendingDatapacks pending = new PendingDatapacks(store);
+        Path source = Files.createDirectories(this.tempDir.resolve("instance-datapacks"));
+        zip(source.resolve("alpha.zip"), "pack.mcmeta");
+        Files.createDirectories(source.resolve("folder-pack"));
+        Files.writeString(source.resolve("folder-pack").resolve("pack.mcmeta"), "{}");
+        Files.createDirectories(source.resolve("not-a-pack"));
+        zip(source.resolve("shared.zip"), "pack.mcmeta");
+        Path worldPacks = Files.createDirectories(store.workingCopy("world-1").resolve("datapacks"));
+        zip(worldPacks.resolve("shared.zip"), "pack.mcmeta");
+        zip(worldPacks.resolve("world-only.zip"), "pack.mcmeta");
+
+        PendingDatapacks.Selection selection = pending.selection("world-1", source);
+        assertEquals(List.of("shared.zip", "world-only.zip"), names(selection.active()));
+        assertEquals(List.of("alpha.zip", "folder-pack"), names(selection.inactive()));
+
+        pending.activate("world-1", source, "folder-pack");
+        pending.deactivate("world-1", "world-only.zip");
+        selection = pending.selection("world-1", source);
+        assertEquals(List.of("folder-pack", "shared.zip"), names(selection.active()));
+        assertEquals(PendingDatapacks.EntryState.PENDING_ADD, selection.active().get(0).state());
+        assertEquals(List.of("alpha.zip", "world-only.zip"), names(selection.inactive()));
+        assertEquals(PendingDatapacks.EntryState.PENDING_REMOVE, selection.inactive().get(1).state());
+        assertEquals(2, pending.pendingChangeCount("world-1"));
+
+        // Undo both, then redo and apply.
+        pending.deactivate("world-1", "folder-pack");
+        pending.activate("world-1", source, "world-only.zip");
+        assertEquals(0, pending.pendingChangeCount("world-1"));
+
+        pending.activate("world-1", source, "folder-pack");
+        pending.deactivate("world-1", "world-only.zip");
+        assertEquals(List.of("folder-pack"), pending.installInto("world-1", store.workingCopy("world-1")));
+        assertTrue(Files.isRegularFile(worldPacks.resolve("folder-pack").resolve("pack.mcmeta")));
+        assertFalse(Files.exists(worldPacks.resolve("world-only.zip")));
+        assertTrue(Files.isDirectory(source.resolve("folder-pack")), "the instance copy is never moved");
+        assertEquals(0, pending.pendingChangeCount("world-1"));
+        assertEquals(List.of("folder-pack", "shared.zip"), names(pending.selection("world-1", source).active()));
+    }
+
+    @Test
+    void rejectsUnsafeNames() {
+        ManagedWorldStore store = new ManagedWorldStore(this.tempDir.resolve("worlds"));
+        PendingDatapacks pending = new PendingDatapacks(store);
+        assertThrows(IOException.class, () -> pending.deactivate("world-1", "../escape.zip"));
+        assertThrows(IOException.class, () -> pending.activate("world-1", this.tempDir, ".."));
+    }
+
+    private static List<String> names(List<PendingDatapacks.Entry> entries) {
+        return entries.stream().map(PendingDatapacks.Entry::name).toList();
+    }
+
     private static Path zip(Path target, String... entries) throws IOException {
         Files.createDirectories(target.getParent());
         try (OutputStream out = Files.newOutputStream(target); ZipOutputStream zip = new ZipOutputStream(out)) {

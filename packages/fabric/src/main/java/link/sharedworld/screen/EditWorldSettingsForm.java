@@ -31,6 +31,7 @@ import java.util.function.Consumer;
 final class EditWorldSettingsForm {
     private final ManagedWorldStore worldStore;
     private final String worldId;
+    private final String worldName;
     private final BooleanSupplier editableByPlayer;
     private final Runnable onChanged;
 
@@ -66,9 +67,10 @@ final class EditWorldSettingsForm {
     /** Cached: the screen refreshes its buttons every frame. -1 = re-read. */
     private int pendingDatapackCount = -1;
 
-    EditWorldSettingsForm(ManagedWorldStore worldStore, String worldId, BooleanSupplier editableByPlayer, Runnable onChanged) {
+    EditWorldSettingsForm(ManagedWorldStore worldStore, String worldId, String worldName, BooleanSupplier editableByPlayer, Runnable onChanged) {
         this.worldStore = worldStore;
         this.worldId = worldId;
+        this.worldName = worldName;
         this.editableByPlayer = editableByPlayer;
         this.onChanged = onChanged;
         this.pendingDatapacks = new PendingDatapacks(worldStore);
@@ -84,7 +86,9 @@ final class EditWorldSettingsForm {
         this.difficultyButton = Button.builder(Component.empty(), ignored -> this.cycleDifficulty()).width(170).build();
         this.gameModeButton = Button.builder(Component.empty(), ignored -> this.cycleGameMode()).width(170).build();
         this.maxBackupsButton = Button.builder(Component.empty(), ignored -> this.cycleMaxBackups()).width(170).build();
-        this.addDatapackButton = Button.builder(Component.empty(), ignored -> this.pickDatapack())
+        // Re-read on every (re)init: coming back from the datapack screen re-inits the parent.
+        this.pendingDatapackCount = -1;
+        this.addDatapackButton = Button.builder(Component.empty(), ignored -> this.openDatapackScreen())
                 .tooltip(Tooltip.create(Component.translatable("screen.sharedworld.settings_datapacks_tooltip")))
                 .width(170)
                 .build();
@@ -250,7 +254,7 @@ final class EditWorldSettingsForm {
 
     private int pendingDatapackCount() {
         if (this.pendingDatapackCount < 0) {
-            this.pendingDatapackCount = this.pendingDatapacks.list(this.worldId).size();
+            this.pendingDatapackCount = this.pendingDatapacks.pendingChangeCount(this.worldId);
         }
         return this.pendingDatapackCount;
     }
@@ -269,33 +273,16 @@ final class EditWorldSettingsForm {
         return this.datapackStatusIsError;
     }
 
-    private void pickDatapack() {
-        if (!this.editableByPlayer.getAsBoolean()) {
-            return;
-        }
-        link.sharedworld.versioned.FileDialogCompat.openZipFile(
-                Component.translatable("screen.sharedworld.settings_datapacks_picker_title").getString(),
-                selected -> {
-                    if (selected == null) {
-                        return;
-                    }
-                    try {
-                        String added = this.pendingDatapacks.add(this.worldId, Path.of(selected));
-                        this.datapackStatus = Component.translatable("screen.sharedworld.settings_datapacks_added", added);
-                        this.datapackStatusIsError = false;
-                    } catch (PendingDatapacks.InvalidDatapackException exception) {
-                        SharedWorldClient.LOGGER.info("SharedWorld rejected datapack {}: {}", selected, exception.getMessage());
-                        this.datapackStatus = Component.translatable("screen.sharedworld.settings_datapacks_invalid");
-                        this.datapackStatusIsError = true;
-                    } catch (Exception exception) {
-                        SharedWorldClient.LOGGER.warn("SharedWorld could not add datapack {}", selected, exception);
-                        this.datapackStatus = Component.translatable("screen.sharedworld.settings_datapacks_failed",
-                                String.valueOf(exception.getMessage()));
-                        this.datapackStatusIsError = true;
-                    }
-                    this.pendingDatapackCount = -1;
-                    this.onChanged.run();
-                });
+    private void openDatapackScreen() {
+        net.minecraft.client.Minecraft minecraft = net.minecraft.client.Minecraft.getInstance();
+        this.datapackStatus = null;
+        link.sharedworld.versioned.ClientCompat.setScreen(minecraft, new DatapackSelectionScreen(
+                link.sharedworld.versioned.ClientCompat.currentScreen(minecraft),
+                this.worldStore,
+                this.worldId,
+                this.worldName,
+                this.editableByPlayer.getAsBoolean()
+        ));
     }
 
     private void clearDatapacks() {
@@ -358,7 +345,8 @@ final class EditWorldSettingsForm {
         this.addDatapackButton.setMessage(pendingDatapacks > 0
                 ? Component.translatable("screen.sharedworld.settings_datapacks_add_pending", pendingDatapacks)
                 : Component.translatable("screen.sharedworld.settings_datapacks_add"));
-        this.addDatapackButton.active = editable;
+        // Members may look at the world's datapacks; only the owner moves them.
+        this.addDatapackButton.active = true;
         this.clearDatapacksButton.visible = pendingDatapacks > 0;
         this.clearDatapacksButton.active = editable;
         for (var entry : this.ruleButtons.entrySet()) {

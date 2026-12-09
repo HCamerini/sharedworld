@@ -57,6 +57,13 @@ public interface HostingEvents {
     ) {
     }
 
+    /**
+     * The leave-time background upload gave up after its retries; render
+     * thread. The changes stay marked and are published at the next host start.
+     */
+    default void onLeaveUploadFailed(String worldId, String worldName, String reason) {
+    }
+
     /** Whether a persisted graceful-release recovery exists for this world. */
     default boolean hasPendingReleaseRecovery(String worldId) {
         return false;
