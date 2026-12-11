@@ -27,6 +27,13 @@ import java.util.function.Consumer;
 public final class SharedWorldReleaseCoordinator {
     private static final Logger LOGGER = LoggerFactory.getLogger("sharedworld-release");
     private static final long VANILLA_DISCONNECT_TIMEOUT_MS = 30_000L;
+    /**
+     * How long a release waits for an autosave upload that was already running
+     * when the player left. Upload stalls are cut after 30 s and retried, so a
+     * save still running after this is stuck on the network: the player gets
+     * the recoverable error (Retry) instead of an endless saving screen.
+     */
+    private static final long AUTOSAVE_WAIT_BEFORE_RELEASE_MS = 20 * 60_000L;
     private static final int AUTO_RETRY_MAX_ATTEMPTS = 5;
     private static final link.sharedworld.util.RetryPolicy AUTO_RETRY_BACKOFF =
             new link.sharedworld.util.RetryPolicy(AUTO_RETRY_MAX_ATTEMPTS + 1, 5_000L, 60_000L);
@@ -378,6 +385,15 @@ public final class SharedWorldReleaseCoordinator {
         return this.state != null || this.terminalState != null;
     }
 
+    /**
+     * A coordinated release (final upload + finalization) owns the current
+     * leave. Unlike {@link #isActive()}, a forced-exit notice does not count:
+     * nothing uploads behind it, so the leave safety net must still run.
+     */
+    public boolean isReleaseUploadOwner() {
+        return this.state != null;
+    }
+
     public String activeWorldName() {
         if (this.terminalState != null) {
             return this.terminalState.worldName == null ? "" : this.terminalState.worldName;
@@ -498,6 +514,13 @@ public final class SharedWorldReleaseCoordinator {
         this.releaseStore.clear();
         this.state = null;
         this.terminalState = null;
+        // Without this, "Go Back" after a lost release left the hosting manager
+        // in RELEASING with a dead session: re-hosting the world spun forever
+        // and later disconnects started phantom releases. Local files and the
+        // unpublished-changes marker are untouched.
+        if (this.hostControl.activeHostSession() != null) {
+            this.hostControl.clearHostedSessionAfterTerminalExit();
+        }
         return true;
     }
 
@@ -1137,6 +1160,21 @@ public final class SharedWorldReleaseCoordinator {
     private void scheduleBeginFinalization(long attemptId) {
         ReleaseState current = this.state;
         if (current == null || current.taskInFlight) {
+            return;
+        }
+        if (this.hostControl.isBackgroundSaveInFlight()) {
+            // Wait BEFORE telling the backend: once finalization starts the host
+            // stops heartbeating and the backend expires it after ~90 s, so the
+            // old "wait at the final upload" lost the release whenever an
+            // autosave was still uploading. Here the lease stays heartbeated.
+            // The tick calls back every frame while the phase is unchanged.
+            if (millisSince(current.record.createdAt) > AUTOSAVE_WAIT_BEFORE_RELEASE_MS) {
+                LOGGER.warn("SharedWorld release for {} waited {} min for a running autosave; parking as recoverable", current.record.worldId, AUTOSAVE_WAIT_BEFORE_RELEASE_MS / 60_000L);
+                failRecoverable(link.sharedworld.SharedWorldText.string("screen.sharedworld.release_waiting_for_autosave_failed"),
+                        SharedWorldTerminalReasonKind.RECOVERABLE_REMOTE_FAILURE);
+                return;
+            }
+            setProgress(SharedWorldReleasePolicy.waitingForSaveProgress());
             return;
         }
         current.taskInFlight = true;

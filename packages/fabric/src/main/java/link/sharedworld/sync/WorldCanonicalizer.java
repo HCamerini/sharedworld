@@ -165,7 +165,15 @@ public final class WorldCanonicalizer {
         }
 
         levelTag.put("Data", dataTag);
-        NbtCompat.writeCompressed(levelTag, levelDat);
+        // Write beside and swap: a crash mid-write must never leave a
+        // truncated level.dat (the world could no longer be hosted).
+        Path tmp = levelDat.resolveSibling(levelDat.getFileName() + ".sw-tmp");
+        NbtCompat.writeCompressed(levelTag, tmp);
+        try {
+            Files.move(tmp, levelDat, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (java.nio.file.AtomicMoveNotSupportedException ignored) {
+            Files.move(tmp, levelDat, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
         if (materializePlayer) {
             Files.deleteIfExists(playerDataPath);
         }

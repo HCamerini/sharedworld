@@ -657,8 +657,10 @@ public final class SharedWorldHostingManager {
     }
 
     /** Off-thread: waits for a running leave-time upload so a new host attempt never races it. */
-    public void awaitLeaveUploadIdle() {
-        this.leaveUploadSafetyNet.awaitIdle();
+    public void awaitLeaveUploadIdle() throws IOException, InterruptedException {
+        if (!this.leaveUploadSafetyNet.awaitIdle()) {
+            throw new IOException(SharedWorldText.string("screen.sharedworld.leave_upload_still_running"));
+        }
     }
 
     /**

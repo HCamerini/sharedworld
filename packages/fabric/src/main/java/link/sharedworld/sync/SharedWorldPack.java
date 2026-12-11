@@ -167,7 +167,7 @@ public final class SharedWorldPack {
         List<PackEntryMetadata> entries = readMetadata(packFile);
         Map<String, String> extractedHashes = new HashMap<>(entries.size());
         for (PackEntryMetadata entry : entries) {
-            Path target = outputDirectory.resolve(entry.relativePath().replace('/', java.io.File.separatorChar));
+            Path target = WorldSyncSupport.resolveContained(outputDirectory, entry.relativePath());
             if (target.getParent() != null) {
                 Files.createDirectories(target.getParent());
             }

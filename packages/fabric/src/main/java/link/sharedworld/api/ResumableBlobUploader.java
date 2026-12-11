@@ -33,7 +33,12 @@ import java.util.concurrent.ExecutionException;
  * requests a fresh session and restarts this artifact only.</p>
  */
 public final class ResumableBlobUploader {
-    private static final RetryPolicy CHUNK_RETRY_POLICY = new RetryPolicy(5, 750L, 8_000L);
+    /**
+     * Rides out a few minutes of outage (Wi-Fi drop, router restart): about
+     * 3.5 minutes of backoff in total. The old 5-attempt ladder covered ~11 s,
+     * so a multi-GB upload on a flaky link restarted from byte 0 every time.
+     */
+    private static final RetryPolicy CHUNK_RETRY_POLICY = new RetryPolicy(12, 750L, 30_000L);
 
     private final HttpClient httpClient;
     private final URI sessionUri;
@@ -73,19 +78,39 @@ public final class ResumableBlobUploader {
                 long end = Math.min(offset + this.chunkSizeBytes, total);
                 try {
                     Long serverOffset = putChunk(channel, offset, end, total, contentType, progressListener);
-                    offset = serverOffset != null ? serverOffset : end;
+                    long next = serverOffset != null ? serverOffset : end;
+                    if (next <= offset) {
+                        // A 308 without forward progress (no or stale Range):
+                        // counting it as a failure keeps a misbehaving server
+                        // from looping on the same chunk forever.
+                        throw new IOException("Resumable chunk made no progress (server offset " + next + ").");
+                    }
+                    offset = next;
                     failures = 0;
                 } catch (SessionGoneException gone) {
                     throw gone;
                 } catch (DriveStorageFullException full) {
                     throw full;
                 } catch (IOException failure) {
-                    failures += 1;
-                    if (!CHUNK_RETRY_POLICY.shouldRetry(failures)) {
-                        throw failure;
+                    IOException last = failure;
+                    // A probe can fail for the same reason the chunk did (the
+                    // network is still down): that is one more failure on the
+                    // same ladder, never an immediate abort of the upload.
+                    while (true) {
+                        failures += 1;
+                        if (!CHUNK_RETRY_POLICY.shouldRetry(failures)) {
+                            throw last;
+                        }
+                        Thread.sleep(CHUNK_RETRY_POLICY.delayBeforeAttemptMs(failures + 1));
+                        try {
+                            offset = probeReceivedBytes(total);
+                            break;
+                        } catch (SessionGoneException gone) {
+                            throw gone;
+                        } catch (IOException probeFailure) {
+                            last = probeFailure;
+                        }
                     }
-                    Thread.sleep(CHUNK_RETRY_POLICY.delayBeforeAttemptMs(failures + 1));
-                    offset = probeReceivedBytes(total);
                 }
             }
         }
@@ -161,6 +186,13 @@ public final class ResumableBlobUploader {
             throw new IOException("Resumable chunk PUT failed (HTTP " + status + ").");
         } finally {
             watchdog.close();
+            // Interrupted (sync cancelled, sibling failed) or failed while the
+            // exchange is still open: never leave it holding a connection for
+            // up to the 6-hour request timeout.
+            CompletableFuture<HttpResponse<String>> pendingExchange = exchange.get();
+            if (pendingExchange != null && !pendingExchange.isDone()) {
+                pendingExchange.cancel(true);
+            }
         }
     }
 

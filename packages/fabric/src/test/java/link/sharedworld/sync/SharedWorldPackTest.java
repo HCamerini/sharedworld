@@ -180,4 +180,20 @@ final class SharedWorldPackTest {
                 null
         );
     }
+
+    @org.junit.jupiter.api.Test
+    void pathsFromOtherPlayersCanNeverEscapeTheWorldFolder() throws Exception {
+        java.nio.file.Path root = java.nio.file.Files.createTempDirectory("sw-contain");
+        try {
+            for (String bad : new String[]{"../escape.txt", "region/../../escape", "/etc/passwd", "\\\\server\\x",
+                    "C:/Windows/x", "C:x", "..", "a/..\\..\\b", ""}) {
+                org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class,
+                        () -> WorldSyncSupport.resolveContained(root, bad), bad);
+            }
+            java.nio.file.Path ok = WorldSyncSupport.resolveContained(root, "region/r.0.0.mca");
+            org.junit.jupiter.api.Assertions.assertTrue(ok.startsWith(root.toAbsolutePath().normalize()));
+        } finally {
+            WorldSyncSupport.deleteRecursivelyQuietly(root);
+        }
+    }
 }

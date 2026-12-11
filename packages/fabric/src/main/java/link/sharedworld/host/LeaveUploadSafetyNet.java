@@ -63,20 +63,25 @@ final class LeaveUploadSafetyNet {
         return current != null && !current.isDone();
     }
 
-    /** Blocks (off the render thread) until a running upload has finished; a no-op otherwise. */
-    void awaitIdle() {
+    /**
+     * Blocks (off the render thread) until a running upload has finished.
+     * Returns false if it is still running after the wait: the caller must not
+     * touch the working copy then (a new host start would race the upload).
+     */
+    boolean awaitIdle() throws InterruptedException {
         CompletableFuture<Void> current = this.running;
         if (current == null || current.isDone()) {
-            return;
+            return true;
         }
         LOGGER.info("SharedWorld waiting for the background upload of the previous session before entering a world");
         try {
             current.get(AWAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-        } catch (Exception ignored) {
+        } catch (java.util.concurrent.TimeoutException stillRunning) {
+            return false;
+        } catch (java.util.concurrent.ExecutionException ignored) {
             // The outcome was already logged and surfaced by the job itself.
         }
+        return true;
     }
 
     /**
@@ -152,16 +157,26 @@ final class LeaveUploadSafetyNet {
         String hostPlayerUuid = this.apiClient.canonicalAssignedPlayerUuidWithHyphens(assignment.playerUuid());
         boolean graceful = false;
         try {
-            String remoteSnapshotId = entered.world() == null ? null : entered.world().lastSnapshotId();
-            String localSnapshotId = this.worldStore.baselineSnapshotId(worldId);
-            if (remoteSnapshotId != null
-                    && !remoteSnapshotId.equals(localSnapshotId)
-                    && this.syncAccess.hasLocalChangesSinceBaseline(worldId, workingCopy, hostPlayerUuid)) {
-                // Someone else published since this copy last synced: choosing
-                // a side needs the player (the host-start prompt does that).
-                // Nothing on the backend is lost, so the hand-back is graceful.
+            if (entered.world() == null) {
+                // Cannot tell whether the shared copy moved on: leave the
+                // decision to the host-start prompt.
                 graceful = true;
                 return Outcome.CONFLICT;
+            }
+            String remoteSnapshotId = entered.world().lastSnapshotId();
+            String localSnapshotId = this.worldStore.baselineSnapshotId(worldId);
+            if (remoteSnapshotId != null && !remoteSnapshotId.equals(localSnapshotId)) {
+                graceful = true;
+                if (this.syncAccess.hasLocalChangesSinceBaseline(worldId, workingCopy, hostPlayerUuid)) {
+                    // Someone else published since this copy last synced:
+                    // choosing a side needs the player (the host-start prompt).
+                    return Outcome.CONFLICT;
+                }
+                // Nothing here differs from what this copy last synced, and
+                // the shared copy is newer: uploading would publish the OLD
+                // copy over other players' progress. The marker is stale.
+                this.worldStore.clearLocalChanges(worldId);
+                return Outcome.NOTHING_TO_UPLOAD;
             }
             this.syncAccess.uploadSnapshot(worldId, workingCopy, hostPlayerUuid, epoch, token, progress -> {
             });

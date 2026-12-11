@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class SharedWorldGuestCacheWarmer implements link.sharedworld.realtime.RealtimeEvents.Subscriber {
     private final SharedWorldApiClient apiClient;
     private final WorldSyncCoordinator syncCoordinator;
+    private final java.util.function.Predicate<String> localChangesPending;
     private final HostPlayerIdentity hostPlayerIdentity;
     private final AtomicBoolean inFlight = new AtomicBoolean();
     private volatile String activeWorldId;
@@ -31,7 +32,9 @@ public final class SharedWorldGuestCacheWarmer implements link.sharedworld.realt
 
     public SharedWorldGuestCacheWarmer(SharedWorldApiClient apiClient, HostPlayerIdentity hostPlayerIdentity) {
         this.apiClient = apiClient;
-        this.syncCoordinator = new WorldSyncCoordinator(apiClient, new ManagedWorldStore());
+        ManagedWorldStore worldStore = new ManagedWorldStore();
+        this.syncCoordinator = new WorldSyncCoordinator(apiClient, worldStore);
+        this.localChangesPending = worldId -> worldStore.localChanges(worldId) != null;
         this.hostPlayerIdentity = hostPlayerIdentity;
     }
 
@@ -125,6 +128,11 @@ public final class SharedWorldGuestCacheWarmer implements link.sharedworld.realt
 
     private void warmIfChanged(String worldId, String remoteSnapshotId) throws Exception {
         if (remoteSnapshotId == null || remoteSnapshotId.equals(this.latestSnapshotId)) {
+            return;
+        }
+        if (this.localChangesPending.test(worldId)) {
+            // This computer holds progress from its own host session that
+            // never reached the cloud; never warm (download) over it.
             return;
         }
         this.syncCoordinator.ensureCanonicalSynchronizedWorkingCopy(

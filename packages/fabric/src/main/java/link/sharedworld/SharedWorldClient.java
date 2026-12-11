@@ -177,7 +177,7 @@ public final class SharedWorldClient {
         reconcileTrackedGuestSession(client);
         hostingManager.tick(client);
         releaseCoordinator.tick(client);
-        hostingManager.tickLeaveSafetyNet(client, releaseCoordinator.isActive());
+        hostingManager.tickLeaveSafetyNet(client, releaseCoordinator.isReleaseUploadOwner());
         presenceManager.tick(client);
         guestRuntimeWatcher.tick(client);
         guestCacheWarmer.tick(client);

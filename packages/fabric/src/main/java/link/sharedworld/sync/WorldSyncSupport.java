@@ -399,4 +399,30 @@ public final class WorldSyncSupport {
             }
         }
     }
+
+    /**
+     * Resolves a snapshot-relative path (always '/'-separated) under
+     * {@code root}, refusing anything that would land outside it: absolute
+     * paths, drive letters, ".." segments. Paths come from other players'
+     * uploads, so a crafted entry like "../../mods/x.jar" must never write
+     * outside the world folder.
+     */
+    public static Path resolveContained(Path root, String relativePath) throws java.io.IOException {
+        if (relativePath == null || relativePath.isBlank()
+                || relativePath.startsWith("/") || relativePath.startsWith("\\")
+                || relativePath.indexOf(':') >= 0 || relativePath.indexOf('\0') >= 0) {
+            throw new java.io.IOException("SharedWorld refused unsafe world path: " + relativePath);
+        }
+        for (String segment : relativePath.split("[/\\\\]")) {
+            if (segment.equals("..")) {
+                throw new java.io.IOException("SharedWorld refused unsafe world path: " + relativePath);
+            }
+        }
+        Path normalizedRoot = root.toAbsolutePath().normalize();
+        Path target = normalizedRoot.resolve(relativePath.replace('/', java.io.File.separatorChar)).normalize();
+        if (!target.startsWith(normalizedRoot) || target.equals(normalizedRoot)) {
+            throw new java.io.IOException("SharedWorld refused unsafe world path: " + relativePath);
+        }
+        return target;
+    }
 }

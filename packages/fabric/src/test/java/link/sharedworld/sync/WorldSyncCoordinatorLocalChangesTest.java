@@ -117,4 +117,23 @@ final class WorldSyncCoordinatorLocalChangesTest {
         store.resetWorkingCopy(WORLD_ID);
         assertNull(store.localChanges(WORLD_ID));
     }
+
+    @Test
+    void noSyncEverDownloadsOverUnpublishedLocalChanges() throws Exception {
+        // The real loss: this computer hosted, the release never finished, and
+        // later a guest cache warm (or an export) synced the shared copy over
+        // the working copy, deleting the unpublished progress.
+        ManagedWorldStore store = new ManagedWorldStore(this.tempDir.resolve("managed"));
+        Path workingCopy = seedWorld(store);
+        store.markLocalChanges(WORLD_ID, HOST_UUID, "2026-12-10T23:46:28Z");
+        WorldSyncCoordinator coordinator = coordinator(store);
+
+        org.junit.jupiter.api.Assertions.assertThrows(WorldSyncCoordinator.UnpublishedLocalChangesException.class,
+                () -> coordinator.ensureCanonicalSynchronizedWorkingCopy(WORLD_ID, HOST_UUID));
+        org.junit.jupiter.api.Assertions.assertThrows(WorldSyncCoordinator.UnpublishedLocalChangesException.class,
+                () -> coordinator.ensureSynchronizedWorkingCopy(WORLD_ID, HOST_UUID));
+        org.junit.jupiter.api.Assertions.assertEquals("region-v1", Files.readString(workingCopy.resolve("region/r.0.0.mca")));
+        org.junit.jupiter.api.Assertions.assertEquals("data-v1", Files.readString(workingCopy.resolve("data/scoreboard.dat")));
+        assertNotNull(store.localChanges(WORLD_ID), "the marker survives until the progress is published");
+    }
 }

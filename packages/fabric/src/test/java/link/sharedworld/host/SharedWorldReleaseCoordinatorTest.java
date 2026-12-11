@@ -749,7 +749,7 @@ final class SharedWorldReleaseCoordinatorTest {
     }
 
     @Test
-    void leaveWhileAutosaveIsAlreadyInFlightWaitsBeforeUploadingFinalSnapshot() throws Exception {
+    void leaveWhileAutosaveIsAlreadyInFlightWaitsBeforeBeginningFinalization() throws Exception {
         SharedWorldCoordinatorHarness harness = new SharedWorldCoordinatorHarness();
         try {
             harness.hostControl.setActiveHostSession("world-1", "World", 7L, "token-7", "join.example");
@@ -764,7 +764,10 @@ final class SharedWorldReleaseCoordinatorTest {
             harness.flushMainThread();
             harness.tickRelease();
 
-            assertEquals(SharedWorldReleasePhase.UPLOADING_FINAL_SNAPSHOT, harness.releaseCoordinator.view().phase());
+            // Waits before telling the backend: finalizing would stop the
+            // heartbeats and the lease would expire under the slow autosave.
+            assertEquals(SharedWorldReleasePhase.BEGINNING_BACKEND_FINALIZATION, harness.releaseCoordinator.view().phase());
+            assertEquals("host-live", harness.releaseBackend.runtimeStatus("world-1").phase());
             assertEquals(0, harness.snapshotDriver.uploads().size());
 
             harness.hostControl.setBackgroundSaveInFlight(false);
@@ -1312,5 +1315,65 @@ final class SharedWorldReleaseCoordinatorTest {
         record.createdAt = "2026-01-01T00:00:00Z";
         record.updatedAt = "2026-01-01T00:00:00Z";
         return record;
+    }
+
+    @Test
+    void anAutosaveStuckForeverParksTheReleaseAsRecoverableInsteadOfSpinning() throws Exception {
+        // The real case: an autosave upload hung on the network and the leave
+        // sat on "Uploading the world" for an hour with no way out.
+        SharedWorldCoordinatorHarness harness = new SharedWorldCoordinatorHarness();
+        try {
+            harness.hostControl.setActiveHostSession("world-1", "World", 7L, "token-7", "join.example");
+            harness.releaseBackend.setRuntime(SharedWorldCoordinatorHarness.runtime("world-1", "host-live", 7L, null, "join.example"));
+            harness.hostControl.setBackgroundSaveInFlight(true);
+
+            harness.releaseCoordinator.beginGracefulDisconnect(null);
+            harness.tickRelease();
+            assertEquals(SharedWorldReleasePhase.BEGINNING_BACKEND_FINALIZATION, harness.releaseCoordinator.view().phase());
+
+            harness.advanceTime(21 * 60_000L);
+            harness.tickRelease();
+
+            SharedWorldReleaseCoordinator.ReleaseView view = harness.releaseCoordinator.view();
+            assertEquals(SharedWorldReleasePhase.ERROR_RECOVERABLE, view.phase());
+            assertNotNull(view.errorMessage());
+            // The backend never heard "finalizing", so the host lease was never dropped.
+            assertEquals("host-live", harness.releaseBackend.runtimeStatus("world-1").phase());
+        } finally {
+            harness.close();
+        }
+    }
+
+    @Test
+    void discardingALostReleaseAlsoClearsTheDeadHostSession() throws Exception {
+        // "Go Back" after a lost release left the hosting manager holding the
+        // dead session: re-hosting the world spun forever afterwards.
+        SharedWorldCoordinatorHarness harness = new SharedWorldCoordinatorHarness();
+        try {
+            harness.hostControl.setActiveHostSession("world-1", "World", 7L, "token-7", "join.example");
+            harness.releaseBackend.setRuntime(SharedWorldCoordinatorHarness.runtime("world-1", "host-live", 7L, null, "join.example"));
+            harness.releaseCoordinator.beginGracefulDisconnect(null);
+            harness.clientShell.setLocalServerState(false, false, false);
+            harness.releaseBackend.failures().add("completeFinalization",
+                    new SharedWorldApiClient.SharedWorldApiException("host_not_active", "lease expired", 409));
+            harness.releaseBackend.failures().add("completeFinalization",
+                    new SharedWorldApiClient.SharedWorldApiException("host_not_active", "lease expired", 409));
+            for (int step = 0; step < 20
+                    && harness.releaseCoordinator.view().phase() != SharedWorldReleasePhase.ERROR_RECOVERABLE; step++) {
+                harness.runUntilIdle();
+                harness.tickRelease();
+            }
+
+            assertEquals(SharedWorldReleasePhase.ERROR_RECOVERABLE, harness.releaseCoordinator.view().phase());
+            int clearsBefore = harness.hostControl.clearCalls();
+            if (harness.hostControl.activeHostSession() == null) {
+                harness.hostControl.setActiveHostSession("world-1", "World", 7L, "token-7", "join.example");
+            }
+            assertTrue(harness.releaseCoordinator.discardLocalReleaseState());
+            assertNull(harness.hostControl.activeHostSession());
+            assertTrue(harness.hostControl.clearCalls() > clearsBefore);
+        } finally {
+            harness.close();
+        }
     }
 }

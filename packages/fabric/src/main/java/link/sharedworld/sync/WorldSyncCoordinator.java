@@ -293,9 +293,25 @@ public final class WorldSyncCoordinator {
         return localPackIds.equals(new java.util.HashSet<>(java.util.Arrays.asList(plan.latestPackIds())));
     }
 
+    /**
+     * The working copy holds progress that never reached the cloud (it was
+     * hosted and not released cleanly). Downloading the shared copy over it
+     * would delete that progress, so every sync refuses; only the host start
+     * may resolve it (publish first, or the player's explicit choice).
+     */
+    public static final class UnpublishedLocalChangesException extends IOException {
+        public UnpublishedLocalChangesException(String worldId) {
+            super("SharedWorld will not download over unpublished local changes of " + worldId
+                    + "; host the world to publish them first.");
+        }
+    }
+
     private Path ensureWorkingCopy(String worldId, String hostPlayerUuid, boolean materializeHostPlayer, WorldSyncProgressListener progressListener) throws IOException, InterruptedException {
         this.worldStore.ensureWorldContainer(worldId);
         Path worldDirectory = this.worldStore.workingCopy(worldId);
+        if (this.worldStore.localChanges(worldId) != null && Files.exists(worldDirectory)) {
+            throw new UnpublishedLocalChangesException(worldId);
+        }
         Files.createDirectories(worldDirectory);
 
         WorldSyncSupport.report(progressListener, STAGE_CHECKING_LOCAL_CACHE, 0.08D, null, null, "Scanning local cache");

@@ -513,8 +513,11 @@ public final class SharedWorldApiClient {
     ) throws IOException, InterruptedException {
         long contentLength = java.nio.file.Files.size(bodyFile);
         for (int sessionAttempt = 0; ; sessionAttempt++) {
-            SharedWorldModels.CreateBlobSessionResponseDto session =
-                    createBlobSession(worldId, storageKey, runtimeEpoch, hostToken, contentType, contentLength, blobStamp);
+            // Same storage key → same provider file server-side, so a replay
+            // after a lost response is harmless; one 5xx or reset used to
+            // fail the whole autosave.
+            SharedWorldModels.CreateBlobSessionResponseDto session = withTransportRetry(
+                    () -> createBlobSession(worldId, storageKey, runtimeEpoch, hostToken, contentType, contentLength, blobStamp));
             long chunkSize = session.chunkSizeBytes() > 0 ? session.chunkSizeBytes() : fallbackChunkSizeBytes;
             try {
                 new ResumableBlobUploader(this.httpClient, session.sessionUrl(), chunkSize)
@@ -557,42 +560,88 @@ public final class SharedWorldApiClient {
 
     public void uploadBlob(SignedBlobUrlDto signedUrl, Path bodyFile, String contentType, UploadProgressListener progressListener) throws IOException, InterruptedException {
         long bodySize = Files.size(bodyFile);
-        // The progress wrapper must still declare the body length: a bare
-        // ofInputStream publisher has unknown length, which makes the JDK
-        // client send Transfer-Encoding: chunked with NO Content-Length,
-        // and a known length is what lets the relay stream the body to
-        // storage instead of buffering it.
-        HttpRequest.BodyPublisher bodyPublisher = progressListener == null
-                ? HttpRequest.BodyPublishers.ofFile(bodyFile)
-                : HttpRequest.BodyPublishers.fromPublisher(
-                        HttpRequest.BodyPublishers.ofInputStream(() -> {
-                            try {
-                                return new ProgressInputStream(Files.newInputStream(bodyFile), bodySize, progressListener);
-                            } catch (IOException exception) {
-                                throw new RuntimeException(exception);
-                            }
-                        }),
-                        bodySize
-                );
-        HttpRequest.Builder builder = HttpRequest.newBuilder()
-                .uri(URI.create(signedUrl.url()))
-                // The timeout covers the whole exchange including body
-                // streaming: a 40 MB shard on a residential uplink takes
-                // minutes, so a tight deadline turned every large-world
-                // upload into "request timed out". Stall detection belongs
-                // to the progress listener, not this deadline.
-                .timeout(Duration.ofMinutes(10))
-                .method(signedUrl.method(), bodyPublisher);
-        applyBlobAuth(builder, signedUrl);
+        // Always wrapped (also without a listener): the wrapper's progress
+        // pulses the stall watchdog. A whole-exchange deadline alone made a
+        // dead connection cost the full deadline per attempt, and a healthy
+        // but slow upload of a big pack could never finish inside it.
+        java.util.concurrent.atomic.AtomicReference<InputStream> activeBody = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CompletableFuture<HttpResponse<String>>> exchange =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        HttpResponse<String> response;
+        try (TransferWatchdog watchdog = TransferWatchdog.watching(() -> {
+            InputStream current = activeBody.get();
+            if (current != null) {
+                current.close();
+            }
+            // Also covers a connection that died after the last byte: the
+            // exchange would otherwise wait for a response that never comes.
+            java.util.concurrent.CompletableFuture<HttpResponse<String>> pending = exchange.get();
+            if (pending != null) {
+                pending.cancel(true);
+            }
+        })) {
+            UploadProgressListener pulse = (transferred, total) -> {
+                watchdog.pulse();
+                if (progressListener != null) {
+                    progressListener.onBytesTransferred(transferred, total);
+                }
+            };
+            // The progress wrapper must still declare the body length: a bare
+            // ofInputStream publisher has unknown length, which makes the JDK
+            // client send Transfer-Encoding: chunked with NO Content-Length,
+            // and a known length is what lets the relay stream the body to
+            // storage instead of buffering it.
+            HttpRequest.BodyPublisher bodyPublisher = HttpRequest.BodyPublishers.fromPublisher(
+                    HttpRequest.BodyPublishers.ofInputStream(() -> {
+                        try {
+                            InputStream stream = new ProgressInputStream(Files.newInputStream(bodyFile), bodySize, pulse);
+                            activeBody.set(stream);
+                            return stream;
+                        } catch (IOException exception) {
+                            throw new RuntimeException(exception);
+                        }
+                    }),
+                    bodySize
+            );
+            HttpRequest.Builder builder = HttpRequest.newBuilder()
+                    .uri(URI.create(signedUrl.url()))
+                    // Outer bound only; stalls are the watchdog's job, and a
+                    // healthy upload on a slow uplink may take a long time.
+                    .timeout(Duration.ofHours(6))
+                    .method(signedUrl.method(), bodyPublisher);
+            applyBlobAuth(builder, signedUrl);
 
-        if (contentType != null && !contentType.isBlank()) {
-            builder.header("content-type", contentType);
-        }
-        if (signedUrl.headers() != null) {
-            signedUrl.headers().forEach(builder::header);
-        }
+            if (contentType != null && !contentType.isBlank()) {
+                builder.header("content-type", contentType);
+            }
+            if (signedUrl.headers() != null) {
+                signedUrl.headers().forEach(builder::header);
+            }
 
-        HttpResponse<String> response = this.httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+            java.util.concurrent.CompletableFuture<HttpResponse<String>> pending =
+                    this.httpClient.sendAsync(builder.build(), HttpResponse.BodyHandlers.ofString());
+            exchange.set(pending);
+            if (watchdog.stalled()) {
+                pending.cancel(true);
+            }
+            try {
+                response = pending.get();
+            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.CancellationException failure) {
+                Throwable cause = failure instanceof java.util.concurrent.ExecutionException ? failure.getCause() : failure;
+                if (watchdog.stalled()) {
+                    throw new BlobStreamInterruptedException(
+                            "SharedWorld upload stalled: no progress for " + TransferWatchdog.stallTimeoutMillis() / 1000 + "s.", cause);
+                }
+                if (cause instanceof IOException io) {
+                    throw io;
+                }
+                throw new IOException("SharedWorld upload failed.", cause);
+            } finally {
+                if (!pending.isDone()) {
+                    pending.cancel(true);
+                }
+            }
+        }
         if (response.statusCode() >= 400) {
             // Signed blob URLs may point at a non-backend store whose error
             // body is not our JSON shape; tryParseError falls back to a
@@ -1365,7 +1414,7 @@ public final class SharedWorldApiClient {
             builder.header("if-none-match", cached.etag());
         }
 
-        HttpResponse<String> response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = sendBounded(builder.build(), timeout);
         if (conditional && response.statusCode() == 304) {
             if (cached != null) {
                 return parseJson(cached.body(), responseType);
@@ -1492,9 +1541,13 @@ public final class SharedWorldApiClient {
             if ("s3_unauthorized".equals(apiError.error()) || "s3_account_misconfigured".equals(apiError.error())) {
                 return false;
             }
-            return apiError.status() >= 500;
+            // 429: the backend asked us to slow down, not to give up.
+            return apiError.status() >= 500 || apiError.status() == 429;
         }
         for (Throwable cause = error; cause != null; cause = cause.getCause() == cause ? null : cause.getCause()) {
+            if (isConnectionBreak(cause)) {
+                return true;
+            }
             if (cause instanceof java.net.ConnectException
                     || cause instanceof java.net.http.HttpTimeoutException
                     || cause instanceof java.net.UnknownHostException
@@ -1510,6 +1563,57 @@ public final class SharedWorldApiClient {
             }
         }
         return false;
+    }
+
+    /**
+     * The request timeout only covers the wait for response HEADERS; a
+     * connection that dies silently while the body streams in would block
+     * forever (java.net.http has no read timeout). Bound the whole exchange.
+     */
+    private HttpResponse<String> sendBounded(HttpRequest request, Duration timeout) throws IOException, InterruptedException {
+        java.util.concurrent.CompletableFuture<HttpResponse<String>> pending =
+                httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        long boundMs = timeout.toMillis() + 30_000L;
+        try {
+            return pending.get(boundMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException timedOut) {
+            pending.cancel(true);
+            throw new java.net.http.HttpTimeoutException("SharedWorld request timed out after " + boundMs / 1000 + "s");
+        } catch (java.util.concurrent.ExecutionException failed) {
+            Throwable cause = failed.getCause();
+            if (cause instanceof IOException io) {
+                throw io;
+            }
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new IOException(cause);
+        } catch (InterruptedException interrupted) {
+            pending.cancel(true);
+            throw interrupted;
+        }
+    }
+
+    /**
+     * A connection that broke before or while the response arrived (Wi-Fi
+     * drop, router restart, proxy reset). The JDK client reports most of these
+     * as plain IOExceptions, so the message is the only signal; they heal on
+     * their own and were failing whole syncs on the first try.
+     */
+    private static boolean isConnectionBreak(Throwable cause) {
+        if (cause instanceof java.net.SocketException || cause instanceof java.io.EOFException) {
+            return true;
+        }
+        if (!(cause instanceof IOException) || cause.getMessage() == null) {
+            return false;
+        }
+        String message = cause.getMessage().toLowerCase(java.util.Locale.ROOT);
+        return message.contains("connection reset")
+                || message.contains("eof reached")
+                || message.contains("header parser received no bytes")
+                || message.contains("connection closed")
+                || message.contains("broken pipe")
+                || message.contains("goaway");
     }
 
     private ErrorDto tryParseError(String body, int fallbackStatus) {

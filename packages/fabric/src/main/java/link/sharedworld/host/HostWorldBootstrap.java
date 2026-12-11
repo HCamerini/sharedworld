@@ -81,6 +81,10 @@ final class HostWorldBootstrap {
                         hostToken,
                         progressSink::accept
                 );
+                // Published: the shared copy now holds this progress, so the
+                // download sync below may run (it refuses while the marker is
+                // set). The marker is written again before the server starts.
+                this.worldStore.clearLocalChanges(world.id());
                 if (!isActiveStartupAttempt.test(startupAttemptId)) {
                     return;
                 }

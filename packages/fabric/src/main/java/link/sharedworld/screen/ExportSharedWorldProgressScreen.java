@@ -92,7 +92,13 @@ public final class ExportSharedWorldProgressScreen extends link.sharedworld.vers
         Path savesDirectory = Minecraft.getInstance().gameDirectory.toPath().resolve("saves");
         ManagedWorldStore worldStore = new ManagedWorldStore();
         WorldSyncCoordinator syncCoordinator = new WorldSyncCoordinator(SharedWorldClient.apiClient(), worldStore);
-        SharedWorldExportFlow flow = new SharedWorldExportFlow(syncCoordinator::ensureSynchronizedWorkingCopy, savesDirectory);
+        // Unpublished local progress is the newest version of this world:
+        // export it as it is instead of syncing (the sync refuses anyway).
+        SharedWorldExportFlow flow = new SharedWorldExportFlow((worldId, hostPlayerUuid, progressListener) ->
+                worldStore.localChanges(worldId) != null && java.nio.file.Files.exists(worldStore.workingCopy(worldId))
+                        ? worldStore.workingCopy(worldId)
+                        : syncCoordinator.ensureSynchronizedWorkingCopy(worldId, hostPlayerUuid, progressListener),
+                savesDirectory);
 
         // The warm cache polls this world's snapshots on its own schedule; keep
         // it away from the working copy while the export flow syncs it.

@@ -1209,6 +1209,13 @@ final class SharedWorldHostingManagerTest {
             );
 
             assertNotNull(coordinator.beginGracefulDisconnect(null));
+            // The release waits for the running autosave BEFORE finalizing
+            // (the lease stays heartbeated meanwhile).
+            coordinator.tick(null);
+            assertEquals("host-live", leaseState.phase());
+            assertEquals(SharedWorldReleasePhase.BEGINNING_BACKEND_FINALIZATION, coordinator.view().phase());
+            ((java.util.concurrent.atomic.AtomicLong) getField(manager, "saveInFlight")).set(0L);
+
             coordinator.tick(null);
             async.runNextBackground();
             async.flushMainThread();
@@ -1228,7 +1235,7 @@ final class SharedWorldHostingManagerTest {
     }
 
     @Test
-    void gracefulQuitDuringSlowAutosaveBeginsFinalizationBeforeAuthorityExpires() throws Exception {
+    void gracefulQuitDuringSlowAutosaveWaitsForItThenFinalizesWithoutLosingAuthority() throws Exception {
         LeaseRuntimeState leaseState = new LeaseRuntimeState("world-1", 7L, "token-7", 90_000L);
         try (HeartbeatTestServer server = new HeartbeatTestServer(leaseState)) {
             ManagedWorldStore worldStore = new ManagedWorldStore(this.tempDir.resolve("managed-release-heartbeat"));
@@ -1274,6 +1281,13 @@ final class SharedWorldHostingManagerTest {
             );
 
             assertNotNull(coordinator.beginGracefulDisconnect(null));
+
+            // Finalization must not start under a running autosave: it would
+            // stop the heartbeats and the backend would expire the host.
+            coordinator.tick(null);
+            assertEquals("host-live", leaseState.phase());
+            assertEquals(SharedWorldReleasePhase.BEGINNING_BACKEND_FINALIZATION, coordinator.view().phase());
+            ((java.util.concurrent.atomic.AtomicLong) getField(manager, "saveInFlight")).set(0L);
 
             coordinator.tick(null);
             async.runNextBackground();
