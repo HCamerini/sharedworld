@@ -106,10 +106,21 @@ public final class ResumableBlobUploader {
         // low-level resend), so every invocation gets a fresh positional
         // stream; the watchdog aborts whichever stream is currently live.
         java.util.concurrent.atomic.AtomicReference<InputStream> active = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<CompletableFuture<HttpResponse<String>>> exchange = new java.util.concurrent.atomic.AtomicReference<>();
         TransferWatchdog watchdog = TransferWatchdog.watching(() -> {
             InputStream current = active.get();
             if (current != null) {
                 current.close();
+            }
+            // Closing the body only helps while bytes are still being sent. A
+            // connection that died after the last byte (network drop, Wi-Fi
+            // switch) left the exchange waiting for a response that never
+            // comes, for up to the 6-hour request timeout, and the release
+            // waited behind it. Cancelling the exchange ends the wait; the
+            // retry loop probes the session and resumes.
+            CompletableFuture<HttpResponse<String>> pendingExchange = exchange.get();
+            if (pendingExchange != null) {
+                pendingExchange.cancel(true);
             }
         });
         try {
@@ -127,6 +138,10 @@ public final class ResumableBlobUploader {
             }
             CompletableFuture<HttpResponse<String>> pending =
                     this.httpClient.sendAsync(builder.build(), HttpResponse.BodyHandlers.ofString());
+            exchange.set(pending);
+            if (watchdog.stalled()) {
+                pending.cancel(true);
+            }
             HttpResponse<String> response = await(pending);
             int status = response.statusCode();
             if (status == 308) {
